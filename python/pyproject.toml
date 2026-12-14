@@ -1,0 +1,11 @@
+[project]
+name = "bizzwize"
+version = "0.1.0"
+description = "BIZZWIZE AI business scorecard: REST client and webhook verification"
+readme = "../README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+
+[project.urls]
+Homepage = "https://bizzwize.cc/docs/integration"
+Source = "https://github.com/BIZZWIZE/sdk"

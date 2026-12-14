@@ -1,0 +1,10 @@
+{
+  "name": "bizzwize-sdk",
+  "version": "0.1.0",
+  "description": "BIZZWIZE AI business scorecard: REST client and webhook verification",
+  "main": "index.js",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "homepage": "https://bizzwize.cc/docs/integration",
+  "repository": { "type": "git", "url": "https://github.com/BIZZWIZE/sdk.git" }
+}
