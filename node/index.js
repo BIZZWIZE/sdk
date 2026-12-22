@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 
 const BASE_URL = 'https://us.bizzwize.cc';
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 class BizzwizeError extends Error {
   constructor(status, message) {
@@ -11,6 +11,16 @@ class BizzwizeError extends Error {
     this.status = status;
   }
 }
+
+// A background run (Competitor Authority) ended with status failed; .run is the run as BIZZWIZE reports it.
+class ScorecardFailed extends BizzwizeError {
+  constructor(run) {
+    super('failed', (run && run.error) || 'the scorecard run failed');
+    this.run = run;
+  }
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class BizzwizeClient {
   // Creating a scorecard takes 20-120 s; the default timeout is 180 s.
@@ -39,7 +49,48 @@ class BizzwizeClient {
     return data;
   }
 
-  createScorecard(domain, topic = 'aio') { return this._call('POST', '/api/v1/scorecards', { domain, topic }); }
+  // `cas` (Competitor Authority) needs competitors [{ name, domain }] (at most 12; without them the ones kept for
+  // the domain are used) and answers { id, status: 'pending' } at once; { wait: true } polls until it is ready.
+  async createScorecard(domain, scorecard = 'aio', { competitors, wait = false, pollIntervalMs = 10000, waitTimeoutMs = 900000 } = {}) {
+    const body = { domain, scorecard };
+    if (competitors !== undefined && competitors !== null) body.competitors = [...competitors];
+    const card = await this._call('POST', '/api/v1/scorecards', body);
+    if (wait && card && (card.status === 'pending' || card.status === 'failed')) {
+      return this.waitForScorecard(card.id, { pollIntervalMs, waitTimeoutMs });
+    }
+    return card;
+  }
+
+  // Polls every 10 s for up to 15 min (by default) until the scorecard is no longer pending. Rejects with
+  // ScorecardFailed when the run failed and with an Error named TimeoutError when it is still pending.
+  async waitForScorecard(id, { pollIntervalMs = 10000, waitTimeoutMs = 900000 } = {}) {
+    const deadline = Date.now() + waitTimeoutMs;
+    for (;;) {
+      const card = await this.getScorecard(id);
+      const status = card && card.status;
+      if (status === 'failed') throw new ScorecardFailed(card);
+      if (status !== 'pending') return card;
+      if (Date.now() + pollIntervalMs > deadline) {
+        const e = new Error(`scorecard ${id} still pending after ${Math.round(waitTimeoutMs / 1000)} s`);
+        e.name = 'TimeoutError';
+        throw e;
+      }
+      await this._sleep(pollIntervalMs);
+    }
+  }
+
+  _sleep(ms) { return sleep(ms); }
+
+  async getCompetitors(domain) {
+    const r = await this._call('GET', `/api/v1/workspace/competitors?domain=${encodeURIComponent(domain)}`);
+    return (r && r.competitors) || [];
+  }
+
+  // Replaces the domain's competitors; an empty list removes them. Resolves to the list as BIZZWIZE keeps it.
+  async setCompetitors(domain, competitors) {
+    const r = await this._call('PUT', `/api/v1/workspace/competitors?domain=${encodeURIComponent(domain)}`, { competitors: [...competitors] });
+    return (r && r.competitors) || [];
+  }
   async listScorecards() { return (await this._call('GET', '/api/v1/workspace/scorecards')).scorecards; }
   getScorecard(id) { return this._call('GET', `/api/v1/scorecards/${encodeURIComponent(id)}`); }
   deleteScorecard(id) { return this._call('DELETE', `/api/v1/workspace/scorecards/${encodeURIComponent(id)}`); }
@@ -57,4 +108,4 @@ function verifyWebhook(secret, header, body, { toleranceSec = 300, now = Date.no
   return mac.length === p.v1.length && crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(p.v1));
 }
 
-module.exports = { BizzwizeClient, BizzwizeError, verifyWebhook, BASE_URL };
+module.exports = { BizzwizeClient, BizzwizeError, ScorecardFailed, verifyWebhook, BASE_URL };
