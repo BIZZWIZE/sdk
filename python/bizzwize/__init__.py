@@ -5,10 +5,11 @@ import json
 import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-__all__ = ["Client", "BizzwizeError", "verify_webhook"]
-__version__ = "0.1.0"
+__all__ = ["Client", "BizzwizeError", "ScorecardFailed", "verify_webhook"]
+__version__ = "0.2.0"
 
 BASE_URL = "https://us.bizzwize.cc"
 
@@ -21,8 +22,17 @@ class BizzwizeError(Exception):
         self.status = status
 
 
+class ScorecardFailed(BizzwizeError):
+    """A background run (Competitor Authority) ended with status failed; .run is the run as BIZZWIZE reports it."""
+
+    def __init__(self, run):
+        BizzwizeError.__init__(self, "failed", run.get("error") or "the scorecard run failed")
+        self.run = run
+
+
 class Client:
-    """REST client for one workspace. Creating a scorecard takes 20-120 s."""
+    """REST client for one workspace. Creating a scorecard takes 20-120 s; Competitor Authority runs in the
+    background for several minutes."""
 
     def __init__(self, token=None, base_url=BASE_URL, timeout=180):
         self.token = token or os.environ.get("BIZZWIZE_API_TOKEN", "")
@@ -48,14 +58,54 @@ class Client:
                 msg = e.reason
             raise BizzwizeError(e.code, msg) from None
 
-    def create_scorecard(self, domain, topic="aio"):
-        return self._call("POST", "/api/v1/scorecards", {"domain": domain, "topic": topic})
+    def create_scorecard(self, domain, scorecard="aio", competitors=None, wait=False,
+                         poll_interval=10, wait_timeout=900):
+        """Create a scorecard. `cas` (Competitor Authority) needs competitors=[{"name", "domain"}, ...]
+        (at most 12; without them the ones kept for the domain are used) and answers {"id", "status": "pending"}
+        at once; with wait=True this polls until the scorecard is ready (see wait_for_scorecard)."""
+        body = {"domain": domain, "scorecard": scorecard}
+        if competitors is not None:
+            body["competitors"] = list(competitors)
+        card = self._call("POST", "/api/v1/scorecards", body)
+        if wait and isinstance(card, dict) and card.get("status") in ("pending", "failed"):
+            return self.wait_for_scorecard(card["id"], poll_interval, wait_timeout)
+        return card
+
+    def wait_for_scorecard(self, scorecard_id, poll_interval=10, wait_timeout=900):
+        """Poll GET /api/v1/scorecards/{id} every poll_interval s until it is no longer pending (default: every
+        10 s for up to 15 min). Returns the scorecard; raises ScorecardFailed when the run failed and TimeoutError
+        when it is still pending after wait_timeout s."""
+        deadline = time.monotonic() + wait_timeout
+        while True:
+            card = self.get_scorecard(scorecard_id)
+            status = card.get("status") if isinstance(card, dict) else None
+            if status == "failed":
+                raise ScorecardFailed(card)
+            if status != "pending":
+                return card
+            if time.monotonic() + poll_interval > deadline:
+                raise TimeoutError("scorecard %s still pending after %d s" % (scorecard_id, wait_timeout))
+            self._sleep(poll_interval)
+
+    _sleep = staticmethod(time.sleep)
+
+    def get_competitors(self, domain):
+        """The competitors Competitor Authority compares the domain against: [{"name", "domain"}, ...]."""
+        q = urllib.parse.urlencode({"domain": domain})
+        return self._call("GET", "/api/v1/workspace/competitors?" + q).get("competitors") or []
+
+    def set_competitors(self, domain, competitors):
+        """Replace the domain's competitors (at most 12 {"name", "domain"}); an empty list removes them.
+        Returns the list as BIZZWIZE keeps it (domains normalised)."""
+        q = urllib.parse.urlencode({"domain": domain})
+        return self._call("PUT", "/api/v1/workspace/competitors?" + q,
+                          {"competitors": list(competitors)}).get("competitors") or []
 
     def list_scorecards(self):
         return self._call("GET", "/api/v1/workspace/scorecards")["scorecards"]
 
     def get_scorecard(self, scorecard_id):
-        return self._call("GET", "/api/v1/scorecards/" + scorecard_id)
+        return self._call("GET", "/api/v1/scorecards/" + urllib.parse.quote(scorecard_id, safe=""))
 
     def delete_scorecard(self, scorecard_id):
         return self._call("DELETE", "/api/v1/workspace/scorecards/" + scorecard_id)

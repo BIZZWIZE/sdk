@@ -43,6 +43,40 @@ const card = await bw.createScorecard('example.com');
 const ok = verifyWebhook(secret, req.get('X-Bizzwize-Signature'), req.body); // express.raw()
 ```
 
+## Competitor Authority (`cas`)
+
+Competitor Authority answers *what are the authority domains of the competitors, and what is our
+position in them?* It needs the competitors to compare against (at most 12 `{name, domain}`) and a
+workspace API token. BIZZWIZE keeps the last list per domain, so later runs and the monthly rescore
+reuse it. The run takes several minutes in the background: the API answers `202 {"id", "status":
+"pending"}` at once, and `wait=True` polls `GET /api/v1/scorecards/{id}` every 10 s for up to
+15 min.
+
+```python
+from bizzwize import Client, ScorecardFailed
+
+bw = Client()
+rivals = [{"name": "Mitel", "domain": "mitel.com"}, {"name": "3CX", "domain": "3cx.com"}]
+card = bw.create_scorecard("example.com", "cas", competitors=rivals, wait=True)
+print(card["score"], card["findings"]["authority_domains"][0]["name"])
+
+run = bw.create_scorecard("example.com", "cas")    # reuses the kept competitors, returns at once
+card = bw.wait_for_scorecard(run["id"])           # ScorecardFailed if the run failed, TimeoutError after 15 min
+
+bw.get_competitors("example.com")                  # [{"name": "Mitel", "domain": "mitel.com"}, ...]
+bw.set_competitors("example.com", rivals[:1])      # replaces the list; [] removes it
+```
+
+```js
+const card = await bw.createScorecard('example.com', 'cas', { competitors: rivals, wait: true });
+await bw.getCompetitors('example.com');
+await bw.setCompetitors('example.com', rivals);
+```
+
+Without competitors (sent or kept) the API answers 422 `competitors required`; while a run for the
+same domain is pending, another one answers 409. A Competitor Authority run counts as five of the 30
+scorecards a day.
+
 ## MCP
 
 Endpoint `https://us.bizzwize.cc/mcp` (Streamable HTTP, bearer token). In Claude: Settings ›
