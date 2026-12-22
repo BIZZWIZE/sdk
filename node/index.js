@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 
 const BASE_URL = 'https://us.bizzwize.cc';
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 
 class BizzwizeError extends Error {
   constructor(status, message) {
@@ -20,6 +20,7 @@ class ScorecardFailed extends BizzwizeError {
   }
 }
 
+const ACTION_FILTERS = ['assignee', 'status', 'scorecard', 'domain'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class BizzwizeClient {
@@ -91,6 +92,27 @@ class BizzwizeClient {
     const r = await this._call('PUT', `/api/v1/workspace/competitors?domain=${encodeURIComponent(domain)}`, { competitors: [...competitors] });
     return (r && r.competitors) || [];
   }
+
+  // Every action of the newest scorecards. Filters: { assignee (email or name), status, scorecard, domain }.
+  async listActions(filters = {}) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(filters)) {
+      if (!ACTION_FILTERS.includes(k)) throw new TypeError(`unknown filter: ${k}`);
+      if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+    }
+    const qs = q.toString();
+    const r = await this._call('GET', `/api/v1/workspace/actions${qs ? `?${qs}` : ''}`);
+    return (r && r.actions) || [];
+  }
+
+  // Changes an action (key '{domain}:{scorecard}:{leaf_id}'): { assignee: { email, name } | null, status, due,
+  // note, result, by }. `by`, the acting person's email, is required and kept in the history. Done queues a
+  // rescore; the next scorecard writes the action's outcome. Resolves to the action's state as BIZZWIZE keeps it.
+  async updateAction(key, fields = {}) {
+    if (!fields.by) throw new Error("by (the acting person's email) is required");
+    return this._call('PUT', `/api/v1/workspace/actions/${encodeURIComponent(key)}`, { ...fields });
+  }
+
   async listScorecards() { return (await this._call('GET', '/api/v1/workspace/scorecards')).scorecards; }
   getScorecard(id) { return this._call('GET', `/api/v1/scorecards/${encodeURIComponent(id)}`); }
   deleteScorecard(id) { return this._call('DELETE', `/api/v1/workspace/scorecards/${encodeURIComponent(id)}`); }

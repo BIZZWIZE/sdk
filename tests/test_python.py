@@ -131,5 +131,62 @@ class Competitors(unittest.TestCase):
                                           {"competitors": COMPS[:1]})])
 
 
+ACTION = {"key": "example.com:aio:llms_txt", "title": "Publish an llms.txt", "impact": 3, "rank": 1,
+          "assignee": {"email": "ann@example.com", "name": "Ann"}, "status": "doing", "due": "2027-01-31",
+          "note": "", "result": "", "history": [], "baseline": None, "outcome": None, "rescoring": False}
+KEY_PATH = URL + "/api/v1/workspace/actions/example.com%3Aaio%3Allms_txt"
+
+
+class Actions(unittest.TestCase):
+    setUp, run_with = Competitors.setUp, Competitors.run_with
+
+    def test_list_actions_without_filters(self):
+        http = FakeHTTP((200, {"actions": [ACTION]}))
+        self.assertEqual(self.run_with(http, self.bw.list_actions), [ACTION])
+        self.assertEqual(http.requests, [("GET", URL + "/api/v1/workspace/actions", None)])
+
+    def test_list_actions_sends_filters_and_drops_empty_ones(self):
+        http = FakeHTTP((200, {"actions": []}))
+        out = self.run_with(http, lambda: self.bw.list_actions(assignee="ann@example.com", status="doing",
+                                                               scorecard=None, domain=""))
+        self.assertEqual(out, [])
+        self.assertEqual(http.requests[0][1],
+                         URL + "/api/v1/workspace/actions?assignee=ann%40example.com&status=doing")
+
+    def test_list_actions_rejects_unknown_filter(self):
+        with self.assertRaises(TypeError):
+            self.bw.list_actions(owner="ann")
+
+    def test_update_action_encodes_key_and_sends_by(self):
+        done = dict(ACTION, status="done", result="Published", rescoring=True)
+        http = FakeHTTP((200, done))
+        out = self.run_with(http, lambda: self.bw.update_action("example.com:aio:llms_txt", by="ops@example.com",
+                                                                status="done", result="Published"))
+        self.assertEqual(out, done)
+        self.assertEqual(http.requests, [("PUT", KEY_PATH,
+                                          {"status": "done", "result": "Published", "by": "ops@example.com"})])
+
+    def test_update_action_assignee_and_unassign(self):
+        http = FakeHTTP((200, ACTION), (200, dict(ACTION, assignee=None)))
+        ann = {"email": "ann@example.com", "name": "Ann"}
+        self.run_with(http, lambda: self.bw.update_action("example.com:aio:llms_txt", "ops@example.com",
+                                                          assignee=ann, due="2027-01-31"))
+        self.run_with(http, lambda: self.bw.update_action("example.com:aio:llms_txt", "ops@example.com",
+                                                          assignee=None))
+        self.assertEqual(http.requests[0][2], {"assignee": ann, "due": "2027-01-31", "by": "ops@example.com"})
+        self.assertEqual(http.requests[1][2], {"assignee": None, "by": "ops@example.com"})
+
+    def test_update_action_needs_by(self):
+        with self.assertRaises(ValueError):
+            self.bw.update_action("example.com:aio:llms_txt", by="", status="done")
+
+    def test_update_action_unknown_key_is_404(self):
+        http = FakeHTTP((404, {"error": "no such action"}))
+        with self.assertRaises(BizzwizeError) as cm:
+            self.run_with(http, lambda: self.bw.update_action("example.com:aio:nope", by="ops@example.com",
+                                                              status="doing"))
+        self.assertEqual(cm.exception.status, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

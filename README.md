@@ -77,6 +77,34 @@ Without competitors (sent or kept) the API answers 422 `competitors required`; w
 same domain is pending, another one answers 409. A Competitor Authority run counts as five of the 30
 scorecards a day.
 
+## Delegated actions
+
+Each action of the newest scorecards can be given to a person, worked on and set to done with a
+result. Done scores the scorecard again, so everyone sees whether the points arrived. An action's
+key is `{domain}:{scorecard}:{leaf_id}`, e.g. `example.com:aio:llms_txt`; the clients URL-encode it.
+
+```python
+mine = bw.list_actions(assignee="ann@example.com", status="doing")   # also scorecard=, domain=
+key = mine[0]["key"]
+bw.update_action(key, by="ops@example.com", assignee={"email": "ann@example.com", "name": "Ann"},
+                 due="2027-01-31")
+bw.update_action(key, by="ann@example.com", status="done", result="Published at https://example.com/llms.txt")
+```
+
+```js
+const mine = await bw.listActions({ assignee: 'ann@example.com', status: 'doing' });
+await bw.updateAction(mine[0].key, { status: 'done', result: 'Published', by: 'ann@example.com' });
+```
+
+Each action carries `assignee` (`{email, name}` or `null`), `status` (`open`, `doing`, `done`,
+`dropped`), `due` (`YYYY-MM-DD`), `note` (up to 1000 characters), `result` (up to 2000), `history`
+(the last 50 changes `{at, by, change}`), `baseline` (set when the status first leaves `open`),
+`outcome` (set by the first scorecard after done, with `delta_score` and `delta_leaf`) and
+`rescoring` (`true` while a done action waits for its outcome). `by`, the email of the person acting,
+is required with the API token and kept in the history. Rescores of the same scorecard are coalesced,
+at most one an hour, and count toward the 30 scorecards a day. When `delta_leaf` is 0 or less the
+action stays done: show "No measurable change yet".
+
 ## MCP
 
 Endpoint `https://us.bizzwize.cc/mcp` (Streamable HTTP, bearer token). In Claude: Settings ›

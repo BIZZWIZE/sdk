@@ -94,3 +94,52 @@ test('setCompetitors', async () => {
   assert.deepStrictEqual(await client().setCompetitors('vodia.com', COMPS.slice(0, 1)), COMPS.slice(0, 1));
   assert.deepStrictEqual(req, [['PUT', `${URL_}/api/v1/workspace/competitors?domain=vodia.com`, { competitors: COMPS.slice(0, 1) }]]);
 });
+
+const ACTION = {
+  key: 'example.com:aio:llms_txt', title: 'Publish an llms.txt', impact: 3, rank: 1,
+  assignee: { email: 'ann@example.com', name: 'Ann' }, status: 'doing', due: '2027-01-31',
+  note: '', result: '', history: [], baseline: null, outcome: null, rescoring: false,
+};
+const KEY_PATH = `${URL_}/api/v1/workspace/actions/example.com%3Aaio%3Allms_txt`;
+
+test('listActions without filters', async () => {
+  const req = fakeFetch([200, { actions: [ACTION] }]);
+  assert.deepStrictEqual(await client().listActions(), [ACTION]);
+  assert.deepStrictEqual(req, [['GET', `${URL_}/api/v1/workspace/actions`, undefined]]);
+});
+
+test('listActions sends filters and drops empty ones', async () => {
+  const req = fakeFetch([200, { actions: [] }]);
+  assert.deepStrictEqual(await client().listActions({ assignee: 'ann@example.com', status: 'doing', scorecard: null, domain: '' }), []);
+  assert.strictEqual(req[0][1], `${URL_}/api/v1/workspace/actions?assignee=ann%40example.com&status=doing`);
+});
+
+test('listActions rejects an unknown filter', async () => {
+  await assert.rejects(client().listActions({ owner: 'ann' }), TypeError);
+});
+
+test('updateAction encodes the key and sends by', async () => {
+  const done = { ...ACTION, status: 'done', result: 'Published', rescoring: true };
+  const req = fakeFetch([200, done]);
+  assert.deepStrictEqual(await client().updateAction('example.com:aio:llms_txt', { status: 'done', result: 'Published', by: 'ops@example.com' }), done);
+  assert.deepStrictEqual(req, [['PUT', KEY_PATH, { status: 'done', result: 'Published', by: 'ops@example.com' }]]);
+});
+
+test('updateAction assigns and unassigns', async () => {
+  const req = fakeFetch([200, ACTION], [200, { ...ACTION, assignee: null }]);
+  const ann = { email: 'ann@example.com', name: 'Ann' };
+  const bw = client();
+  await bw.updateAction('example.com:aio:llms_txt', { assignee: ann, due: '2027-01-31', by: 'ops@example.com' });
+  await bw.updateAction('example.com:aio:llms_txt', { assignee: null, by: 'ops@example.com' });
+  assert.deepStrictEqual(req[0][2], { assignee: ann, due: '2027-01-31', by: 'ops@example.com' });
+  assert.deepStrictEqual(req[1][2], { assignee: null, by: 'ops@example.com' });
+});
+
+test('updateAction needs by', async () => {
+  await assert.rejects(client().updateAction('example.com:aio:llms_txt', { status: 'done' }), /by/);
+});
+
+test('updateAction unknown key is 404', async () => {
+  fakeFetch([404, { error: 'no such action' }]);
+  await assert.rejects(client().updateAction('example.com:aio:nope', { status: 'doing', by: 'ops@example.com' }), (e) => e.status === 404);
+});

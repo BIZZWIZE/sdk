@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 
 __all__ = ["Client", "BizzwizeError", "ScorecardFailed", "verify_webhook"]
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 BASE_URL = "https://us.bizzwize.cc"
 
@@ -100,6 +100,27 @@ class Client:
         q = urllib.parse.urlencode({"domain": domain})
         return self._call("PUT", "/api/v1/workspace/competitors?" + q,
                           {"competitors": list(competitors)}).get("competitors") or []
+
+    ACTION_FILTERS = ("assignee", "status", "scorecard", "domain")
+
+    def list_actions(self, **filters):
+        """Every action of the newest scorecards, with assignee {email, name}, status, due, note, result, history,
+        baseline and outcome. Filters: assignee (email or name), status (open|doing|done|dropped), scorecard, domain."""
+        unknown = set(filters) - set(self.ACTION_FILTERS)
+        if unknown:
+            raise TypeError("unknown filter(s): " + ", ".join(sorted(unknown)))
+        q = urllib.parse.urlencode({k: v for k, v in filters.items() if v not in (None, "")})
+        return self._call("GET", "/api/v1/workspace/actions" + ("?" + q if q else "")).get("actions") or []
+
+    def update_action(self, key, by, **fields):
+        """Change an action (key '{domain}:{scorecard}:{leaf_id}'): assignee={"email", "name"} or None,
+        status=open|doing|done|dropped, due='YYYY-MM-DD', note=, result=. `by` is the email of the person acting,
+        kept in the history. Done queues a rescore; the next scorecard writes the action's outcome.
+        Returns the action's state as BIZZWIZE keeps it."""
+        if not by:
+            raise ValueError("by (the acting person's email) is required")
+        body = dict(fields, by=by)
+        return self._call("PUT", "/api/v1/workspace/actions/" + urllib.parse.quote(key, safe=""), body)
 
     def list_scorecards(self):
         return self._call("GET", "/api/v1/workspace/scorecards")["scorecards"]
