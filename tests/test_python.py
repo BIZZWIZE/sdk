@@ -166,6 +166,14 @@ class Actions(unittest.TestCase):
         self.assertEqual(http.requests, [("PUT", KEY_PATH,
                                           {"status": "done", "result": "Published", "by": "ops@example.com"})])
 
+    def test_update_action_passes_handover_note_and_force(self):
+        http = FakeHTTP((200, ACTION))
+        bo = {"email": "bo@example.com", "name": "Bo"}
+        self.run_with(http, lambda: self.bw.update_action("example.com:aio:llms_txt", "ann@example.com", assignee=bo,
+                                                          handover_note="Over to you", force=True))
+        self.assertEqual(http.requests, [("PUT", KEY_PATH, {"assignee": bo, "handover_note": "Over to you",
+                                                            "force": True, "by": "ann@example.com"})])
+
     def test_update_action_assignee_and_unassign(self):
         http = FakeHTTP((200, ACTION), (200, dict(ACTION, assignee=None)))
         ann = {"email": "ann@example.com", "name": "Ann"}

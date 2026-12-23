@@ -96,14 +96,25 @@ const mine = await bw.listActions({ assignee: 'ann@example.com', status: 'doing'
 await bw.updateAction(mine[0].key, { status: 'done', result: 'Published', by: 'ann@example.com' });
 ```
 
-Each action carries `assignee` (`{email, name}` or `null`), `status` (`open`, `doing`, `done`,
-`dropped`), `due` (`YYYY-MM-DD`), `note` (up to 1000 characters), `result` (up to 2000), `history`
+Each action carries `assignee` (`{email, name}` or `null`), `assigned_by` and `assigned_at`, `status`
+(`open`, `doing`, `checking`, `done`, `dropped`), `due` (`YYYY-MM-DD`), `note` (up to 1000 characters), `result` (up to 2000), `history`
 (the last 50 changes `{at, by, change}`), `baseline` (set when the status first leaves `open`),
 `outcome` (set by the first scorecard after done, with `delta_score` and `delta_leaf`) and
 `rescoring` (`true` while a done action waits for its outcome). `by`, the email of the person acting,
 is required with the API token and kept in the history. Rescores of the same scorecard are coalesced,
 at most one an hour, and count toward the 30 scorecards a day. When `delta_leaf` is 0 or less the
 action stays done: show "No measurable change yet".
+
+Every action has a `brief`: `expected` (`deliverable`, `questions`, `acceptance`, `report`) says what
+is to be delivered and how it is checked. Competitor Authority actions also carry `leader` (the
+leading competitor and its content: `url`, `title`, `site`, `kind`, `questions`) and `proposal` (a
+draft: `url`, `title`, `outline`, `facts`, `beat_leader`); other scorecards set both to `null`.
+
+Done needs an `https://` link in `result`. The action is `checking` while BIZZWIZE fetches the links
+and judges them against `expected`; `check` holds `{at, passed, urls, questions, summary}`. A pass
+sets `done` and rescores; a fail goes back to `doing` with the reason. `force: true` (API token only)
+skips the check. Pass an action on with a new `assignee` and an optional `handover_note`, which is
+kept in the history only.
 
 ## MCP
 

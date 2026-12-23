@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 
 const BASE_URL = 'https://us.bizzwize.cc';
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 class BizzwizeError extends Error {
   constructor(status, message) {
@@ -106,8 +106,11 @@ class BizzwizeClient {
   }
 
   // Changes an action (key '{domain}:{scorecard}:{leaf_id}'): { assignee: { email, name } | null, status, due,
-  // note, result, by }. `by`, the acting person's email, is required and kept in the history. Done queues a
-  // rescore; the next scorecard writes the action's outcome. Resolves to the action's state as BIZZWIZE keeps it.
+  // note, result, handover_note, force, by }. `by`, the acting person's email, is required and kept in the
+  // history. Done needs an https:// link in `result`: the action becomes `checking` while BIZZWIZE checks the
+  // linked work, then `done` (and is rescored) or back to `doing` with the reason in `check`. `force: true`
+  // skips the check. `handover_note` goes with an assignee change into the history only.
+  // Resolves to the action's state as BIZZWIZE keeps it.
   async updateAction(key, fields = {}) {
     if (!fields.by) throw new Error("by (the acting person's email) is required");
     return this._call('PUT', `/api/v1/workspace/actions/${encodeURIComponent(key)}`, { ...fields });

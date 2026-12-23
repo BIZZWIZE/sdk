@@ -9,7 +9,7 @@ import urllib.parse
 import urllib.request
 
 __all__ = ["Client", "BizzwizeError", "ScorecardFailed", "verify_webhook"]
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 BASE_URL = "https://us.bizzwize.cc"
 
@@ -105,7 +105,8 @@ class Client:
 
     def list_actions(self, **filters):
         """Every action of the newest scorecards, with assignee {email, name}, status, due, note, result, history,
-        baseline and outcome. Filters: assignee (email or name), status (open|doing|done|dropped), scorecard, domain."""
+        baseline, outcome, assigned_by, assigned_at, brief (expected work, the leader's content, a proposal) and check.
+        Filters: assignee (email or name), status (open|doing|checking|done|dropped), scorecard, domain."""
         unknown = set(filters) - set(self.ACTION_FILTERS)
         if unknown:
             raise TypeError("unknown filter(s): " + ", ".join(sorted(unknown)))
@@ -114,8 +115,10 @@ class Client:
 
     def update_action(self, key, by, **fields):
         """Change an action (key '{domain}:{scorecard}:{leaf_id}'): assignee={"email", "name"} or None,
-        status=open|doing|done|dropped, due='YYYY-MM-DD', note=, result=. `by` is the email of the person acting,
-        kept in the history. Done queues a rescore; the next scorecard writes the action's outcome.
+        status=open|doing|done|dropped, due='YYYY-MM-DD', note=, result=, handover_note=, force=. `by` is the email
+        of the person acting, kept in the history. Done needs an https:// link in result: the action is `checking`
+        while BIZZWIZE checks the linked work, then done (and rescored) or back to doing with the reason in
+        `check`. force=True skips the check. handover_note goes with an assignee change into the history only.
         Returns the action's state as BIZZWIZE keeps it."""
         if not by:
             raise ValueError("by (the acting person's email) is required")

@@ -135,6 +135,12 @@ test('updateAction assigns and unassigns', async () => {
   assert.deepStrictEqual(req[1][2], { assignee: null, by: 'ops@example.com' });
 });
 
+test('updateAction passes handover_note and force', async () => {
+  const req = fakeFetch([200, ACTION]);
+  await client().updateAction('example.com:aio:llms_txt', { assignee: { email: 'bo@example.com', name: 'Bo' }, handover_note: 'Over to you', force: true, by: 'ann@example.com' });
+  assert.deepStrictEqual(req, [['PUT', KEY_PATH, { assignee: { email: 'bo@example.com', name: 'Bo' }, handover_note: 'Over to you', force: true, by: 'ann@example.com' }]]);
+});
+
 test('updateAction needs by', async () => {
   await assert.rejects(client().updateAction('example.com:aio:llms_txt', { status: 'done' }), /by/);
 });
