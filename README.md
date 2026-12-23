@@ -120,5 +120,4 @@ node --test
 
 ## License
 
-MIT — see [LICENSE](LICENSE). BIZZWIZE is a product of PERFORMA.CAPITAL Limited by Guarantee,
-operated by CENTRAFOX CONSULTING LLC. Questions: hello@bizzwize.cc
+MIT — see [LICENSE](LICENSE). BIZZWIZE is operated by CENTRAFOX CONSULTING LLC. Questions: hello@bizzwize.cc
