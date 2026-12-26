@@ -149,3 +149,131 @@ test('updateAction unknown key is 404', async () => {
   fakeFetch([404, { error: 'no such action' }]);
   await assert.rejects(client().updateAction('example.com:aio:nope', { status: 'doing', by: 'ops@example.com' }), (e) => e.status === 404);
 });
+
+test('listActions filters content actions by kind and encodes spaces as %20', async () => {
+  const req = fakeFetch([200, { actions: [] }]);
+  await client().listActions({ kind: 'content', assignee: 'Ann Lee' });
+  assert.strictEqual(req[0][1], `${URL_}/api/v1/workspace/actions?kind=content&assignee=Ann%20Lee`);
+});
+
+test('getCompetitors without a domain returns them per domain', async () => {
+  const req = fakeFetch([200, { competitors: { 'vodia.com': COMPS } }]);
+  assert.deepStrictEqual(await client().getCompetitors(), { 'vodia.com': COMPS });
+  assert.strictEqual(req[0][1], `${URL_}/api/v1/workspace/competitors`);
+});
+
+// Competitor Authority question catalogue, coverage and content channels (0.5.0).
+const Q = { id: 'q_ab12cd', text: 'How do I connect a SIP trunk?', pillar: 'integration', domain: 'SIP trunks',
+  branded: false, status: 'proposed', source: 'proposed', note: '', competitors: ['3CX'], coverage: null };
+const QS = `${URL_}/api/v1/workspace/cas/questions`;
+const RUN = (id, extra) => ({ id, status: 'running', by: 'ops@example.com', started_at: '2026-12-26T10:00:00Z', ...extra });
+
+test('listCasQuestions without a domain or filters', async () => {
+  const cat = { domain: 'vodia.com', counts: { total: 1 }, questions: [Q] };
+  const req = fakeFetch([200, cat]);
+  assert.deepStrictEqual(await client().listCasQuestions(), cat);
+  assert.deepStrictEqual(req, [['GET', QS, undefined]]);
+});
+
+test('listCasQuestions sends the filters, branded as true|false, names with %20', async () => {
+  const req = fakeFetch([200, { questions: [] }]);
+  await client().listCasQuestions('vodia.com', { status: 'keep', branded: false, coverage: 'missing', competitor: 'Ring Central', pillar: '' });
+  assert.strictEqual(req[0][1], `${QS}?domain=vodia.com&status=keep&branded=false&coverage=missing&competitor=Ring%20Central`);
+});
+
+test('listCasQuestions rejects an unknown filter', async () => {
+  await assert.rejects(client().listCasQuestions('vodia.com', { source: 'owner' }), TypeError);
+});
+
+test('updateCasQuestion sends the fields and by', async () => {
+  const req = fakeFetch([200, { ...Q, status: 'keep', scored_domain: 'vodia.com' }]);
+  const out = await client().updateCasQuestion('q_ab12cd', { status: 'keep', note: 'fine', by: 'ops@example.com' });
+  assert.strictEqual(out.scored_domain, 'vodia.com');
+  assert.deepStrictEqual(req, [['PUT', `${QS}/q_ab12cd`, { status: 'keep', note: 'fine', by: 'ops@example.com' }]]);
+});
+
+test('updateCasQuestion needs by', async () => {
+  await assert.rejects(client().updateCasQuestion('q_ab12cd', { status: 'drop' }), /by/);
+});
+
+test('addCasQuestion sends the scored domain in the query and the authority domain in the body', async () => {
+  const req = fakeFetch([201, { ...Q, source: 'owner', scored_domain: 'vodia.com' }]);
+  const fields = { text: Q.text, domain: 'SIP trunks', pillar: 'integration', by: 'ops@example.com' };
+  assert.strictEqual((await client().addCasQuestion('vodia.com', fields)).source, 'owner');
+  assert.deepStrictEqual(req, [['POST', `${QS}?domain=vodia.com`, fields]]);
+});
+
+test('addCasQuestion duplicate is 422', async () => {
+  fakeFetch([422, { error: 'This question is already in the catalogue' }]);
+  await assert.rejects(client().addCasQuestion(null, { text: Q.text, by: 'ops@example.com' }),
+    (e) => e.status === 422 && /already/.test(e.message));
+});
+
+test('proposeCasQuestions starts the background run', async () => {
+  const run = RUN('pr_abc123', { docs_sitemap: 'https://doc.vodia.com/sitemap.xml' });
+  const req = fakeFetch([202, run]);
+  const body = { by: 'ops@example.com', docs_sitemap: 'https://doc.vodia.com/sitemap.xml' };
+  assert.deepStrictEqual(await client().proposeCasQuestions('vodia.com', body), run);
+  assert.deepStrictEqual(req, [['POST', `${QS}/propose?domain=vodia.com`, body]]);
+});
+
+test('proposeCasQuestions while one runs is 409', async () => {
+  fakeFetch([409, { error: 'Questions for vodia.com are already being proposed.' }]);
+  await assert.rejects(client().proposeCasQuestions('vodia.com', { by: 'ops@example.com' }), (e) => e.status === 409);
+});
+
+test('addCompetitorQuestions', async () => {
+  const req = fakeFetch([202, RUN('rq_abc123', { competitors: ['3CX'] })]);
+  assert.deepStrictEqual((await client().addCompetitorQuestions('vodia.com', { by: 'ops@example.com' })).competitors, ['3CX']);
+  assert.deepStrictEqual(req, [['POST', `${QS}/competitors?domain=vodia.com`, { by: 'ops@example.com' }]]);
+});
+
+test('addCompetitorQuestions needs by', async () => {
+  await assert.rejects(client().addCompetitorQuestions('vodia.com'), /by/);
+});
+
+test('checkCasCoverage runs in the background, never as a dry run', async () => {
+  const req = fakeFetch([202, RUN('cv_abc123', { scope: 'keep' })]);
+  await client().checkCasCoverage('vodia.com', { by: 'ops@example.com', status: 'keep', dry_run: true, ids: ['q_ab12cd'] });
+  assert.deepStrictEqual(req, [['POST', `${QS}/coverage?domain=vodia.com`, { by: 'ops@example.com', status: 'keep' }]]);
+});
+
+test('dryRunCasCoverage sends ids and dry_run', async () => {
+  const req = fakeFetch([200, { dry_run: true, results: {} }]);
+  assert.strictEqual((await client().dryRunCasCoverage('vodia.com', ['q_ab12cd'], { by: 'ops@example.com' })).dry_run, true);
+  assert.deepStrictEqual(req, [['POST', `${QS}/coverage?domain=vodia.com`, { by: 'ops@example.com', ids: ['q_ab12cd'], dry_run: true }]]);
+});
+
+test('dryRunCasCoverage needs ids', async () => {
+  await assert.rejects(client().dryRunCasCoverage('vodia.com', [], { by: 'ops@example.com' }), TypeError);
+});
+
+const CHANNELS = [{ id: 'docs', name: 'Docs', kind: 'docs', url: 'https://doc.vodia.com' }];
+const CH_VIEW = { domain: 'vodia.com', channels: CHANNELS, default: false, kinds: ['docs', 'website', 'blog', 'video', 'community', 'social'] };
+
+test('getContentChannels', async () => {
+  const req = fakeFetch([200, CH_VIEW]);
+  assert.deepStrictEqual(await client().getContentChannels('vodia.com'), CH_VIEW);
+  assert.deepStrictEqual(req, [['GET', `${URL_}/api/v1/workspace/content-channels?domain=vodia.com`, undefined]]);
+});
+
+test('setContentChannels', async () => {
+  const req = fakeFetch([200, CH_VIEW]);
+  assert.deepStrictEqual(await client().setContentChannels('vodia.com', CHANNELS), CH_VIEW);
+  assert.deepStrictEqual(req, [['PUT', `${URL_}/api/v1/workspace/content-channels?domain=vodia.com`, { channels: CHANNELS }]]);
+});
+
+test('setContentChannels bad kind is 422', async () => {
+  fakeFetch([422, { error: 'kind is one of docs, website, blog, video, community, social' }]);
+  await assert.rejects(client().setContentChannels('vodia.com', [{ name: 'X', kind: 'tv', url: '' }]), (e) => e.status === 422);
+});
+
+test('deleteUntouchedContentActions', async () => {
+  const req = fakeFetch([200, { deleted: ['vodia.com:content:a'], kept: [] }], [200, { deleted: [], kept: [] }]);
+  const bw = client();
+  assert.deepStrictEqual((await bw.deleteUntouchedContentActions('vodia.com')).deleted, ['vodia.com:content:a']);
+  await bw.deleteUntouchedContentActions();
+  assert.deepStrictEqual(req.map((r) => [r[0], r[1]]), [
+    ['DELETE', `${URL_}/api/v1/workspace/actions?kind=content&untouched=true&domain=vodia.com`],
+    ['DELETE', `${URL_}/api/v1/workspace/actions?kind=content&untouched=true`]]);
+});

@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 
 const BASE_URL = 'https://us.bizzwize.cc';
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 
 class BizzwizeError extends Error {
   constructor(status, message) {
@@ -20,8 +20,23 @@ class ScorecardFailed extends BizzwizeError {
   }
 }
 
-const ACTION_FILTERS = ['assignee', 'status', 'scorecard', 'domain'];
+const ACTION_FILTERS = ['assignee', 'status', 'scorecard', 'domain', 'kind'];
+const QUESTION_FILTERS = ['status', 'pillar', 'branded', 'coverage', 'competitor'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// '?k=v&…' of the given values without the empty ones, '' when none is left. Encoded with %20, not '+': the server
+// decodes the query with unquote, so a '+' would stay a '+' (e.g. in a competitor's or an assignee's name).
+function query(params) {
+  const q = Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`)
+    .join('&');
+  return q ? `?${q}` : '';
+}
+
+function needBy(fields) {
+  if (!fields || !fields.by) throw new Error("by (the acting person's email) is required");
+}
 
 class BizzwizeClient {
   // Creating a scorecard takes 20-120 s; the default timeout is 180 s.
@@ -82,9 +97,11 @@ class BizzwizeClient {
 
   _sleep(ms) { return sleep(ms); }
 
+  // The competitors Competitor Authority compares the domain against: [{ name, domain }]. Without a domain:
+  // every domain's competitors, { 'example.com': [{ name, domain }], … }.
   async getCompetitors(domain) {
-    const r = await this._call('GET', `/api/v1/workspace/competitors?domain=${encodeURIComponent(domain)}`);
-    return (r && r.competitors) || [];
+    const r = await this._call('GET', `/api/v1/workspace/competitors${query({ domain })}`);
+    return (r && r.competitors) || (domain ? [] : {});
   }
 
   // Replaces the domain's competitors; an empty list removes them. Resolves to the list as BIZZWIZE keeps it.
@@ -93,15 +110,93 @@ class BizzwizeClient {
     return (r && r.competitors) || [];
   }
 
-  // Every action of the newest scorecards. Filters: { assignee (email or name), status, scorecard, domain }.
-  async listActions(filters = {}) {
-    const q = new URLSearchParams();
-    for (const [k, v] of Object.entries(filters)) {
-      if (!ACTION_FILTERS.includes(k)) throw new TypeError(`unknown filter: ${k}`);
-      if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+  // The Competitor Authority question catalogue of a scored domain (left out: the workspace's only one):
+  // { domain, category, question_set, pillars, statuses, coverages, counts, proposing, adding_competitors,
+  // checking_coverage, questions: [{ id, text, pillar, domain, branded, status, source, note, updated_by,
+  // updated_at, history, coverage, competitors, stability }] }. `counts` covers the whole catalogue.
+  // Filters: { status, pillar, branded (true|false), coverage (covered|partial|missing|unchecked),
+  // competitor (a competitor's name, or 'any') }.
+  async listCasQuestions(domain, filters = {}) {
+    for (const k of Object.keys(filters)) {
+      if (!QUESTION_FILTERS.includes(k)) throw new TypeError(`unknown filter: ${k}`);
     }
-    const qs = q.toString();
-    const r = await this._call('GET', `/api/v1/workspace/actions${qs ? `?${qs}` : ''}`);
+    return this._call('GET', `/api/v1/workspace/cas/questions${query({ domain, ...filters })}`);
+  }
+
+  // Reviews a question: { text, pillar, domain (its authority domain), status (proposed|keep|rephrase|drop),
+  // branded, note, by }. There is no delete: set status 'drop'. Resolves to the question with its scored_domain.
+  async updateCasQuestion(id, fields = {}) {
+    needBy(fields);
+    return this._call('PUT', `/api/v1/workspace/cas/questions/${encodeURIComponent(id)}`, { ...fields });
+  }
+
+  // Adds a question to the catalogue of the scored domain `scoredDomain` (left out: the only one):
+  // { text, domain (its authority domain, default 'General'), pillar, branded, status (default keep), note, by }.
+  // Resolves to the question (source 'owner'); 422 for a duplicate.
+  async addCasQuestion(scoredDomain, fields = {}) {
+    needBy(fields);
+    return this._call('POST', `/api/v1/workspace/cas/questions${query({ domain: scoredDomain })}`, { ...fields });
+  }
+
+  // Drafts about 130-150 proposed questions in the background (counts as 5 of the 30 a day): { by, docs_sitemap }.
+  // Resolves at once to { id, status: 'running', by, started_at, docs_sitemap }; progress in listCasQuestions().proposing.
+  async proposeCasQuestions(domain, fields = {}) {
+    needBy(fields);
+    return this._call('POST', `/api/v1/workspace/cas/questions/propose${query({ domain })}`, { ...fields });
+  }
+
+  // Adds the questions the stored competitors' pages answer, as proposed, in the background (counts as 5): { by }.
+  // Resolves to { id, status: 'running', by, started_at, competitors }; progress in adding_competitors.
+  async addCompetitorQuestions(domain, fields = {}) {
+    needBy(fields);
+    return this._call('POST', `/api/v1/workspace/cas/questions/competitors${query({ domain })}`, { ...fields });
+  }
+
+  // Checks in the background whether the company's content channels answer each question (all but drop, or only
+  // those of `status`), then brings the content actions in line (counts as 10): { by, status }. Resolves to
+  // { id, status: 'running', by, started_at, scope }; progress in checking_coverage, results in each question's coverage.
+  async checkCasCoverage(domain, fields = {}) {
+    needBy(fields);
+    const body = { ...fields };
+    delete body.dry_run;
+    delete body.ids;
+    return this._call('POST', `/api/v1/workspace/cas/questions/coverage${query({ domain })}`, body);
+  }
+
+  // The coverage judgements and candidates of at most 20 questions at once, nothing stored and no actions touched
+  // (counts as 1): resolves to { dry_run: true, … }.
+  async dryRunCasCoverage(domain, ids, fields = {}) {
+    needBy(fields);
+    if (!Array.isArray(ids) || ids.length === 0) throw new TypeError('ids: the question ids to check');
+    return this._call('POST', `/api/v1/workspace/cas/questions/coverage${query({ domain })}`,
+      { ...fields, ids: [...ids], dry_run: true });
+  }
+
+  // Where the company publishes: { domain, channels: [{ id, name, kind, url }], default (true while none are
+  // stored), kinds: ['docs', 'website', 'blog', 'video', 'community', 'social'] }.
+  getContentChannels(domain) {
+    return this._call('GET', `/api/v1/workspace/content-channels${query({ domain })}`);
+  }
+
+  // Replaces the channels (at most 12 { id?, name, kind, url }; url https, empty only for video, community and
+  // social). Resolves to the same shape as getContentChannels.
+  setContentChannels(domain, channels) {
+    return this._call('PUT', `/api/v1/workspace/content-channels${query({ domain })}`, { channels: [...channels] });
+  }
+
+  // Deletes the content actions nobody touched (no assignee, open, no history), of one domain or all, e.g. after a
+  // bad coverage run; API token only. Resolves to { deleted: [key], kept: [key] }.
+  deleteUntouchedContentActions(domain) {
+    return this._call('DELETE', `/api/v1/workspace/actions${query({ kind: 'content', untouched: 'true', domain })}`);
+  }
+
+  // Every action of the newest scorecards. Filters: { assignee (email or name), status, scorecard, domain,
+  // kind (scorecard|expert|content) }.
+  async listActions(filters = {}) {
+    for (const k of Object.keys(filters)) {
+      if (!ACTION_FILTERS.includes(k)) throw new TypeError(`unknown filter: ${k}`);
+    }
+    const r = await this._call('GET', `/api/v1/workspace/actions${query(filters)}`);
     return (r && r.actions) || [];
   }
 
@@ -112,7 +207,7 @@ class BizzwizeClient {
   // skips the check. `handover_note` goes with an assignee change into the history only.
   // Resolves to the action's state as BIZZWIZE keeps it.
   async updateAction(key, fields = {}) {
-    if (!fields.by) throw new Error("by (the acting person's email) is required");
+    needBy(fields);
     return this._call('PUT', `/api/v1/workspace/actions/${encodeURIComponent(key)}`, { ...fields });
   }
 

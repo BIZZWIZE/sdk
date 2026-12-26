@@ -9,9 +9,23 @@ import urllib.parse
 import urllib.request
 
 __all__ = ["Client", "BizzwizeError", "ScorecardFailed", "verify_webhook"]
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 BASE_URL = "https://us.bizzwize.cc"
+
+
+def _query(**params):
+    """'?k=v&...' of the given values without the empty ones, '' when none is left. Encoded with %20, not '+':
+    the server decodes the query with unquote, so a '+' would stay a '+' (e.g. in a competitor's or assignee's name)."""
+    params = {k: ("true" if v else "false") if isinstance(v, bool) else v
+              for k, v in params.items() if v not in (None, "")}
+    q = urllib.parse.urlencode(params, safe="", quote_via=urllib.parse.quote)
+    return "?" + q if q else ""
+
+
+def _need_by(by):
+    if not by:
+        raise ValueError("by (the acting person's email) is required")
 
 
 class BizzwizeError(Exception):
@@ -89,10 +103,11 @@ class Client:
 
     _sleep = staticmethod(time.sleep)
 
-    def get_competitors(self, domain):
-        """The competitors Competitor Authority compares the domain against: [{"name", "domain"}, ...]."""
-        q = urllib.parse.urlencode({"domain": domain})
-        return self._call("GET", "/api/v1/workspace/competitors?" + q).get("competitors") or []
+    def get_competitors(self, domain=None):
+        """The competitors Competitor Authority compares the domain against: [{"name", "domain"}, ...]. Without a
+        domain: every domain's competitors, {"example.com": [{"name", "domain"}, ...], ...}."""
+        r = self._call("GET", "/api/v1/workspace/competitors" + _query(domain=domain)).get("competitors")
+        return r or ([] if domain else {})
 
     def set_competitors(self, domain, competitors):
         """Replace the domain's competitors (at most 12 {"name", "domain"}); an empty list removes them.
@@ -101,17 +116,97 @@ class Client:
         return self._call("PUT", "/api/v1/workspace/competitors?" + q,
                           {"competitors": list(competitors)}).get("competitors") or []
 
-    ACTION_FILTERS = ("assignee", "status", "scorecard", "domain")
+    QUESTION_FILTERS = ("status", "pillar", "branded", "coverage", "competitor")
+
+    def list_cas_questions(self, domain=None, **filters):
+        """The Competitor Authority question catalogue of a scored domain (left out: the workspace's only one):
+        {domain, category, question_set, pillars, statuses, coverages, counts, proposing, adding_competitors,
+        checking_coverage, questions: [{id, text, pillar, domain, branded, status, source, note, updated_by,
+        updated_at, history, coverage, competitors, stability}]}; counts covers the whole catalogue.
+        Filters: status (proposed|keep|rephrase|drop), pillar, branded (True|False),
+        coverage (covered|partial|missing|unchecked), competitor (a competitor's name, or "any")."""
+        unknown = set(filters) - set(self.QUESTION_FILTERS)
+        if unknown:
+            raise TypeError("unknown filter(s): " + ", ".join(sorted(unknown)))
+        return self._call("GET", "/api/v1/workspace/cas/questions" + _query(domain=domain, **filters))
+
+    def update_cas_question(self, question_id, by, **fields):
+        """Review a question: text=, pillar=, domain= (its authority domain), status=proposed|keep|rephrase|drop,
+        branded=, note=. There is no delete: status="drop". Returns the question with its scored_domain."""
+        _need_by(by)
+        return self._call("PUT", "/api/v1/workspace/cas/questions/" + urllib.parse.quote(question_id, safe=""),
+                          dict(fields, by=by))
+
+    def add_cas_question(self, text, by, scored_domain=None, **fields):
+        """Add a question to the catalogue of scored_domain (left out: the only one); fields: domain= (its
+        authority domain, default "General"), pillar=, branded=, status= (default keep), note=. Returns the
+        question (source "owner"); 422 for a duplicate."""
+        _need_by(by)
+        return self._call("POST", "/api/v1/workspace/cas/questions" + _query(domain=scored_domain),
+                          dict(fields, text=text, by=by))
+
+    def propose_cas_questions(self, by, domain=None, docs_sitemap=None):
+        """Draft about 130-150 proposed questions in the background (counts as 5 of the 30 a day). Returns at once
+        {id, status: running, by, started_at, docs_sitemap}; progress in list_cas_questions()["proposing"]."""
+        _need_by(by)
+        body = {"by": by}
+        if docs_sitemap:
+            body["docs_sitemap"] = docs_sitemap
+        return self._call("POST", "/api/v1/workspace/cas/questions/propose" + _query(domain=domain), body)
+
+    def add_competitor_questions(self, by, domain=None):
+        """Add the questions the stored competitors' pages answer, as proposed, in the background (counts as 5).
+        Returns {id, status: running, by, started_at, competitors}; progress in "adding_competitors"."""
+        _need_by(by)
+        return self._call("POST", "/api/v1/workspace/cas/questions/competitors" + _query(domain=domain), {"by": by})
+
+    def check_cas_coverage(self, by, domain=None, status=None):
+        """Check in the background whether the company's content channels answer each question (all but drop, or
+        only those of status), then bring the content actions in line (counts as 10). Returns {id, status: running,
+        by, started_at, scope}; progress in "checking_coverage", results in each question's coverage."""
+        _need_by(by)
+        body = {"by": by}
+        if status:
+            body["status"] = status
+        return self._call("POST", "/api/v1/workspace/cas/questions/coverage" + _query(domain=domain), body)
+
+    def dry_run_cas_coverage(self, ids, by, domain=None):
+        """The coverage judgements and candidates of at most 20 questions at once, nothing stored and no actions
+        touched (counts as 1). Returns {"dry_run": True, ...}."""
+        _need_by(by)
+        if isinstance(ids, str) or not ids:
+            raise TypeError("ids: the question ids to check")
+        return self._call("POST", "/api/v1/workspace/cas/questions/coverage" + _query(domain=domain),
+                          {"ids": list(ids), "dry_run": True, "by": by})
+
+    def get_content_channels(self, domain=None):
+        """Where the company publishes: {domain, channels: [{id, name, kind, url}], default (True while none are
+        stored), kinds: [docs, website, blog, video, community, social]}."""
+        return self._call("GET", "/api/v1/workspace/content-channels" + _query(domain=domain))
+
+    def set_content_channels(self, domain, channels):
+        """Replace the channels (at most 12 {id?, name, kind, url}; url https, empty only for video, community and
+        social). Returns the same shape as get_content_channels."""
+        return self._call("PUT", "/api/v1/workspace/content-channels" + _query(domain=domain),
+                          {"channels": list(channels)})
+
+    def delete_untouched_content_actions(self, domain=None):
+        """Delete the content actions nobody touched (no assignee, open, no history), of one domain or all, e.g.
+        after a bad coverage run; API token only. Returns {deleted: [key], kept: [key]}."""
+        return self._call("DELETE", "/api/v1/workspace/actions" + _query(kind="content", untouched="true",
+                                                                          domain=domain))
+
+    ACTION_FILTERS = ("assignee", "status", "scorecard", "domain", "kind")
 
     def list_actions(self, **filters):
         """Every action of the newest scorecards, with assignee {email, name}, status, due, note, result, history,
         baseline, outcome, assigned_by, assigned_at, brief (expected work, the leader's content, a proposal) and check.
-        Filters: assignee (email or name), status (open|doing|checking|done|dropped), scorecard, domain."""
+        Filters: assignee (email or name), status (open|doing|checking|done|dropped), scorecard, domain,
+        kind (scorecard|expert|content)."""
         unknown = set(filters) - set(self.ACTION_FILTERS)
         if unknown:
             raise TypeError("unknown filter(s): " + ", ".join(sorted(unknown)))
-        q = urllib.parse.urlencode({k: v for k, v in filters.items() if v not in (None, "")})
-        return self._call("GET", "/api/v1/workspace/actions" + ("?" + q if q else "")).get("actions") or []
+        return self._call("GET", "/api/v1/workspace/actions" + _query(**filters)).get("actions") or []
 
     def update_action(self, key, by, **fields):
         """Change an action (key '{domain}:{scorecard}:{leaf_id}'): assignee={"email", "name"} or None,
@@ -120,8 +215,7 @@ class Client:
         while BIZZWIZE checks the linked work, then done (and rescored) or back to doing with the reason in
         `check`. force=True skips the check. handover_note goes with an assignee change into the history only.
         Returns the action's state as BIZZWIZE keeps it."""
-        if not by:
-            raise ValueError("by (the acting person's email) is required")
+        _need_by(by)
         body = dict(fields, by=by)
         return self._call("PUT", "/api/v1/workspace/actions/" + urllib.parse.quote(key, safe=""), body)
 

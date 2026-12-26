@@ -74,7 +74,7 @@ await bw.setCompetitors('example.com', rivals);
 ```
 
 Without competitors (sent or kept) the API answers 422 `competitors required`; while a run for the
-same domain is pending, another one answers 409. A Competitor Authority run counts as five of the 30
+same domain is pending, another one answers 409. A Competitor Authority run counts as 25 of the 30
 scorecards a day.
 
 ## Delegated actions
@@ -84,7 +84,7 @@ result. Done scores the scorecard again, so everyone sees whether the points arr
 key is `{domain}:{scorecard}:{leaf_id}`, e.g. `example.com:aio:llms_txt`; the clients URL-encode it.
 
 ```python
-mine = bw.list_actions(assignee="ann@example.com", status="doing")   # also scorecard=, domain=
+mine = bw.list_actions(assignee="ann@example.com", status="doing")   # also scorecard=, domain=, kind=
 key = mine[0]["key"]
 bw.update_action(key, by="ops@example.com", assignee={"email": "ann@example.com", "name": "Ann"},
                  due="2027-01-31")
@@ -115,6 +115,59 @@ and judges them against `expected`; `check` holds `{at, passed, urls, questions,
 sets `done` and rescores; a fail goes back to `doing` with the reason. `force: true` (API token only)
 skips the check. Pass an action on with a new `assignee` and an optional `handover_note`, which is
 kept in the history only.
+
+## Competitor Authority questions, coverage and content channels
+
+Every Competitor Authority run asks the domain's question catalogue: questions in four pillars
+(`technology`, `use_cases`, `efficiency`, `integration`), each in an authority domain (e.g. *SIP
+trunks*) and with a status (`proposed`, `keep`, `rephrase`, `drop`; only `keep` is asked). A
+question carries the `competitors` whose pages answer it and its `coverage` (`{status, urls, reason,
+competitor_better, channel, checked_at}`, status `covered`, `partial`, `missing` or `unchecked`):
+whether the company's own content channels answer it. Kept and proposed questions with missing or partial
+coverage become content actions (`kind: "content"`) in the delegated actions.
+
+`domain` in the query is the scored domain (it may be left out when the workspace has one
+catalogue); `domain` in a question is its authority domain. Every change needs `by`, the acting
+person's email.
+
+```python
+cat = bw.list_cas_questions("example.com", status="proposed")   # also pillar=, branded=, coverage=, competitor=
+q = cat["questions"][0]
+bw.update_cas_question(q["id"], by="ops@example.com", status="keep")      # no delete: status="drop"
+bw.add_cas_question("How do I connect a SIP trunk?", by="ops@example.com", scored_domain="example.com",
+                    domain="SIP trunks", pillar="integration")
+
+bw.propose_cas_questions(by="ops@example.com", domain="example.com")      # ~130-150 proposed, in the background
+bw.add_competitor_questions(by="ops@example.com", domain="example.com")   # the stored competitors' questions
+bw.check_cas_coverage(by="ops@example.com", domain="example.com")         # coverage, then the content actions
+bw.dry_run_cas_coverage([q["id"]], by="ops@example.com", domain="example.com")  # at most 20, nothing stored
+
+bw.get_content_channels("example.com")     # {domain, channels: [{id, name, kind, url}], default, kinds}
+bw.set_content_channels("example.com", [{"name": "Docs", "kind": "docs", "url": "https://docs.example.com"}])
+bw.list_actions(kind="content", domain="example.com")
+bw.delete_untouched_content_actions("example.com")   # {deleted, kept}; API token only
+```
+
+```js
+const cat = await bw.listCasQuestions('example.com', { coverage: 'missing', competitor: 'any' });
+await bw.updateCasQuestion(cat.questions[0].id, { status: 'keep', by: 'ops@example.com' });
+await bw.addCasQuestion('example.com', { text: 'How do I connect a SIP trunk?', domain: 'SIP trunks', by: 'ops@example.com' });
+await bw.proposeCasQuestions('example.com', { by: 'ops@example.com', docs_sitemap: 'https://docs.example.com/sitemap.xml' });
+await bw.addCompetitorQuestions('example.com', { by: 'ops@example.com' });
+await bw.checkCasCoverage('example.com', { by: 'ops@example.com', status: 'keep' });
+await bw.dryRunCasCoverage('example.com', [cat.questions[0].id], { by: 'ops@example.com' });
+await bw.setContentChannels('example.com', [{ name: 'Docs', kind: 'docs', url: 'https://docs.example.com' }]);
+await bw.deleteUntouchedContentActions('example.com');
+```
+
+Proposing, adding the competitors' questions and checking coverage run in the background: they
+answer `202 {id, status: "running", by, started_at, ...}` at once, and the catalogue's `proposing`,
+`adding_competitors` and `checking_coverage` show their progress (`running`, `done` or `failed`
+with `error`). While one runs, starting it again answers 409. They count as 5, 5 and 10 of the 30
+scorecards a day, a dry run as 1. A workspace has at most 12 content channels (`docs`, `website`,
+`blog`, `video`, `community`, `social`); the url is `https://`, and may be empty only for video,
+community and social. Without stored channels the domain's website is used (`default: true`).
+`get_competitors()` without a domain returns every domain's competitors.
 
 ## MCP
 
